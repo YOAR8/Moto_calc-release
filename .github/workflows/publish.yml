@@ -1,0 +1,62 @@
+name: Publish release zip
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "release-assets/**"
+      - ".github/workflows/publish.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Rebuild JapanMoto.zip from chunks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cat release-assets/chunk_*.b64 | tr -d '\n\r' | base64 -d > dist/JapanMoto.zip
+          ls -lh dist/JapanMoto.zip
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile("dist/JapanMoto.zip")
+          names = z.namelist()
+          assert any(n.endswith("JapanMoto.exe") for n in names), names[:8]
+          print("zip ok", len(names), "files")
+          PY
+      - name: Publish v1.0.17 and retire older releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG=v1.0.17
+          NOTES="$(cat <<'EOF'
+          JapanMoto v1.0.17 — generated documents without VBA macros; MVS .xlsx acts supported.
+
+          Download JapanMoto.zip, unzip, run JapanMoto/JapanMoto.exe.
+          EOF
+          )"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/JapanMoto.zip --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "JapanMoto v1.0.17" --notes "$NOTES" --latest --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/JapanMoto.zip --title "JapanMoto v1.0.17" --notes "$NOTES" --latest --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,isLatest > /tmp/rels.json
+          python3 - <<'PY'
+          import json, os, subprocess
+          data = json.load(open("/tmp/rels.json", encoding="utf-8"))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          for r in data:
+              tag = r["tagName"]
+              if r.get("isLatest") or tag == "v1.0.17":
+                  continue
+              print("retiring", tag)
+              subprocess.run(["gh", "release", "delete", tag, "--repo", repo, "--yes"], check=False)
+          PY
